@@ -1,4 +1,4 @@
-name: Keep-alive HF Spaces & Supabase
+name: Backend health and workspace cleanup
 
 on:
   schedule:
@@ -8,17 +8,22 @@ on:
 jobs:
   ping-and-cleanup:
     runs-on: ubuntu-latest
+    env:
+      BACKEND_URL: ${{ secrets.BACKEND_URL }}
+      MAINTENANCE_TOKEN: ${{ secrets.MAINTENANCE_TOKEN }}
     steps:
-      - name: Gọi GET /health để giữ sống HF Spaces và Supabase
+      - name: Gọi GET /health để khởi động Render và kiểm tra backend
+        if: ${{ env.BACKEND_URL != '' }}
         run: |
           curl --fail --show-error --silent \
-            --retry 3 --retry-delay 15 --max-time 60 \
-            "${{ secrets.HF_SPACE_URL }}/health"
+            --retry 3 --retry-delay 15 --max-time 90 \
+            "${BACKEND_URL%/}/health"
 
       - name: Dọn các workspace không hoạt động quá 14 ngày
+        if: ${{ env.BACKEND_URL != '' && env.MAINTENANCE_TOKEN != '' }}
         run: |
           curl --fail --show-error --silent \
             --max-time 60 \
             -X POST \
-            -H "X-Maintenance-Token: ${{ secrets.MAINTENANCE_TOKEN }}" \
-            "${{ secrets.HF_SPACE_URL }}/maintenance/cleanup"
+            -H "X-Maintenance-Token: ${MAINTENANCE_TOKEN}" \
+            "${BACKEND_URL%/}/maintenance/cleanup"

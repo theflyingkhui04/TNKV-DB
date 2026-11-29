@@ -1,7 +1,7 @@
 # TNKV-DB v2.0
 > **The lightweight sparse vector database for IR purists**
 
-Hệ thống mô phỏng cơ sở dữ liệu vector thưa (Sparse Vector Database) được xây dựng bằng Python, sử dụng Inverted Index và mô hình không gian vector (TF-IDF, Okapi BM25, BM25+) thay vì vector dày (dense vectors). Phiên bản v2.0 hỗ trợ đa collection, bộ đệm vectorizer gắn phiên bản chỉ mục, lưu trữ bền vững và đóng gói sẵn sàng để triển khai lên **Hugging Face Spaces (Docker) + Supabase + Streamlit Community Cloud**.
+Hệ thống mô phỏng cơ sở dữ liệu vector thưa (Sparse Vector Database) được xây dựng bằng Python, sử dụng Inverted Index và mô hình không gian vector (TF-IDF, Okapi BM25, BM25+) thay vì vector dày (dense vectors). Phiên bản v2.0 hỗ trợ đa collection, bộ đệm vectorizer gắn phiên bản chỉ mục, lưu trữ bền vững và đóng gói sẵn sàng để triển khai lên **Render + Supabase + Streamlit Community Cloud**.
 
 ---
 
@@ -45,7 +45,7 @@ Hệ thống mô phỏng cơ sở dữ liệu vector thưa (Sparse Vector Databa
 - Python 3.11+ (khuyến nghị dùng môi trường ảo `venv`).
 - Dự án tách 3 tệp phụ thuộc theo môi trường:
   - `requirements.txt`: gọn nhẹ (`streamlit`, `requests`) cho Streamlit Community Cloud.
-  - `requirements-backend.txt`: thư viện backend FastAPI + khoa học dữ liệu + Supabase cho Docker/HF Spaces.
+  - `requirements-backend.txt`: thư viện backend FastAPI + khoa học dữ liệu + Supabase cho Render và Docker.
   - `requirements-dev.txt`: kế thừa cả 2 tệp trên và bổ sung `pytest`, `httpx` cho phát triển và kiểm thử cục bộ.
 
 ```bash
@@ -84,7 +84,7 @@ streamlit run demo_ui.py
 
 ---
 
-## Chạy backend bằng Docker (giống môi trường Hugging Face Spaces)
+## Chạy backend bằng Docker
 
 `Dockerfile` dựng image chạy bằng non-root user UID `1000`, lắng nghe cổng `7860` và biên dịch sẵn `/app/seed_storage` trong lúc build:
 
@@ -103,18 +103,19 @@ Kiểm tra nhanh trên cổng `7860`:
 
 ---
 
-## Triển khai lên cloud (Supabase + Hugging Face Spaces + Streamlit Community Cloud)
+## Triển khai lên cloud (Supabase + Render + Streamlit Community Cloud)
 
 1. **Supabase:**
-   - Chạy `docs/deploy/supabase_schema.sql` trong SQL Editor để tạo bảng `public.collections` và index dọn dẹp.
+   - Chạy `docs/deploy/supabase_schema.sql` trong SQL Editor để tạo bảng `public.collections`, index dọn dẹp và cấp quyền cho backend.
    - Tạo private bucket tên `tnkv-snapshots` trong Storage.
-2. **Hugging Face Spaces (Docker, chế độ Public):**
-   - Dùng frontmatter trong `docs/deploy/HF_SPACE_README.md` (`sdk: docker`, `app_port: 7860`).
-   - Khai báo các biến/secret theo mẫu `.env.example`: `STORAGE_BACKEND=supabase`, `SUPABASE_URL`, `SUPABASE_SERVICE_KEY`, `SUPABASE_BUCKET=tnkv-snapshots`, `MAINTENANCE_TOKEN`, `ALLOWED_ORIGINS`.
+2. **Render Free**
+   - Trong Render Dashboard, chọn **New → Blueprint**, kết nối repo TNKV-DB và chọn nhánh chứa `render.yaml`. Blueprint cài phụ thuộc backend và dựng hai chỉ mục mẫu khi build. Service chạy `python app.py` trên cổng do Render cấp.
+   - Điền `SUPABASE_URL` và `SUPABASE_SERVICE_KEY` khi Render yêu cầu. Blueprint đặt `STORAGE_BACKEND=supabase` và bucket `tnkv-snapshots`.
+   - Mở `https://<service>.onrender.com/health` và kiểm tra `status: "ok"` cùng `supabase_connected: true`. Render Free tạm dừng sau 15 phút không có truy cập, nên truy cập đầu tiên sau khi ngủ có thể mất khoảng một phút.
 3. **Streamlit Community Cloud:**
-   - Trỏ tệp khởi chạy tới `demo_ui.py` (tự động đọc `requirements.txt`), khai báo `API_URL = "https://<user>-<space>.hf.space"` trong mục Secrets.
-4. **Giữ sống dịch vụ và dọn rác tự động:**
-   - Workflow `.github/workflows/keepalive.yml` chạy định kỳ mỗi 24 giờ (`0 3 * * *`) để gọi `GET /health` (giữ sống HF Spaces và Supabase Free) và `POST /maintenance/cleanup` (dọn workspace quá hạn 14 ngày). Cần khai báo `HF_SPACE_URL` và `MAINTENANCE_TOKEN` trong GitHub Repository Secrets.
+   - Trỏ tệp khởi chạy tới `demo_ui.py` (tự động đọc `requirements.txt`) và đặt `API_URL = "https://<service>.onrender.com"` trong Secrets.
+4. **Kiểm tra và dọn workspace tự động**
+   - Thêm `BACKEND_URL` (URL gốc của Render) và `MAINTENANCE_TOKEN` (giá trị Blueprint tạo trong Environment) vào GitHub Repository Secrets. Workflow `.github/workflows/keepalive.yml` kiểm tra `GET /health` và dọn workspace không hoạt động quá 14 ngày qua `POST /maintenance/cleanup` mỗi 24 giờ (`0 3 * * *`).
 
 ---
 

@@ -40,7 +40,7 @@ class TNKVClient:
             res = requests.request(method, url, timeout=self.timeout, **kwargs)
         except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as exc:
             raise TNKVClientError(
-                "Server backend trên Hugging Face Spaces đang khởi động lại (thường mất 15–40 giây sau khi ngủ). "
+                "Backend đang khởi động lại hoặc tạm thời chưa phản hồi. "
                 "Vui lòng bấm thử lại."
             ) from exc
 

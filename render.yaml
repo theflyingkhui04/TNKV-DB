@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: tnkv-db-backend
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements-backend.txt && python scripts/build_seed_snapshots.py
+    startCommand: python app.py
+    healthCheckPath: /health
+    envVars:
+      - key: SEED_STORAGE_ROOT
+        value: seed_storage
+      - key: STORAGE_BACKEND
+        value: supabase
+      - key: SUPABASE_BUCKET
+        value: tnkv-snapshots
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_SERVICE_KEY
+        sync: false
+      - key: MAINTENANCE_TOKEN
+        generateValue: true
