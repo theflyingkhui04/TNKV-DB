@@ -1,0 +1,15 @@
+.git
+.github
+.venv
+venv
+__pycache__
+*.pyc
+.env
+.superpowers
+tests
+storage
+seed_storage
+docs
+demo_ui.py
+ui_client.py
+.streamlit
