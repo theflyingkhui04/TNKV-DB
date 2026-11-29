@@ -1,3 +1,4 @@
+import os
 from pathlib import Path
 import pickle
 import pytest
@@ -181,5 +182,54 @@ def test_save_to_disk_rlock_closed_handle_guard_and_tmp_cleanup(tmp_path: Path, 
 
         assert not (tmp_path / "postings.bin.tmp").exists()
         assert not (tmp_path / "index.pkl.tmp").exists()
+    finally:
+        idx.close()
+
+
+def test_save_to_disk_rolls_back_postings_and_reopens_handle_on_second_replace_failure(
+    tmp_path: Path, monkeypatch
+):
+    idx = InMemoryInvertedIndex()
+    try:
+        idx.add_document(_make_doc("1", "pho ha noi"))
+        idx.save_to_disk(str(tmp_path))
+
+        idx.add_document(_make_doc("2", "bun bo hue"))
+
+        real_replace = os.replace
+
+        def fail_index_replace(src, dst):
+            if str(dst).endswith("index.pkl"):
+                raise OSError("simulated replace failure on index.pkl")
+            return real_replace(src, dst)
+
+        monkeypatch.setattr(os, "replace", fail_index_replace)
+
+        with pytest.raises(OSError, match="simulated replace failure"):
+            idx.save_to_disk(str(tmp_path))
+
+        monkeypatch.undo()
+
+        # Live handle was reopened and previous persisted term is still readable
+        pho = idx.get_postings("pho")
+        assert pho is not None
+        assert [p.doc_id for p in pho.postings] == ["1"]
+
+        # No .tmp or .bak files left on disk
+        assert not (tmp_path / "postings.bin.tmp").exists()
+        assert not (tmp_path / "index.pkl.tmp").exists()
+        assert not (tmp_path / "postings.bin.bak").exists()
+
+        # Previous postings.bin and index.pkl on disk remain intact and consistent
+        reloaded = InMemoryInvertedIndex()
+        try:
+            reloaded.load_from_disk(str(tmp_path))
+            assert reloaded.get_total_documents() == 1
+            reloaded_pho = reloaded.get_postings("pho")
+            assert reloaded_pho is not None
+            assert [p.doc_id for p in reloaded_pho.postings] == ["1"]
+            assert reloaded.get_postings("bun") is None
+        finally:
+            reloaded.close()
     finally:
         idx.close()

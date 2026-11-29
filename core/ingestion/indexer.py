@@ -1,5 +1,6 @@
 import os
 import pickle
+import shutil
 import threading
 from typing import Dict, Optional
 
@@ -250,11 +251,13 @@ class InMemoryInvertedIndex(BaseInvertedIndex):
 
             postings_path = os.path.join(directory_path, "postings.bin")
             postings_tmp = postings_path + ".tmp"
+            postings_bak = postings_path + ".bak"
             index_path = os.path.join(directory_path, "index.pkl")
             index_tmp = index_path + ".tmp"
 
             new_dictionary: Dict[str, DictionaryEntry] = {}
             offset = 0
+            postings_replaced = False
             try:
                 with open(postings_tmp, "wb") as pf:
                     for term, payload in compressed_index.items():
@@ -284,19 +287,31 @@ class InMemoryInvertedIndex(BaseInvertedIndex):
                 if self.postings_file:
                     self.postings_file.close()
                     self.postings_file = None
+                if os.path.exists(postings_path):
+                    shutil.copy2(postings_path, postings_bak)
                 os.replace(postings_tmp, postings_path)
+                postings_replaced = True
                 os.replace(index_tmp, index_path)
+                if os.path.exists(postings_bak):
+                    os.unlink(postings_bak)
                 self.dictionary = new_dictionary
                 self.trigram_index = new_trigram_index
                 self.index.clear()
                 self.postings_file = open(postings_path, "rb")
             except Exception:
-                for tmp_path in (postings_tmp, index_tmp):
+                if postings_replaced and os.path.exists(postings_bak):
+                    try:
+                        os.replace(postings_bak, postings_path)
+                    except OSError:
+                        pass
+                for tmp_path in (postings_tmp, index_tmp, postings_bak):
                     if os.path.exists(tmp_path):
                         try:
                             os.unlink(tmp_path)
                         except OSError:
                             pass
+                if self.postings_file is None and self.dictionary and os.path.exists(postings_path):
+                    self.postings_file = open(postings_path, "rb")
                 raise
 
     def load_from_disk(self, directory_path: str) -> None:
