@@ -1,4 +1,6 @@
 from pathlib import Path
+import pickle
+import pytest
 
 from core.contracts import Document, UpsertRequest
 from core.ingestion.indexer import InMemoryInvertedIndex
@@ -86,5 +88,98 @@ def test_upsert_duplicate_doc_id_replaces_without_inflating_count(tmp_path: Path
         moi = idx.get_postings("moi")
         assert moi is not None
         assert [p.doc_id for p in moi.postings] == ["1"]
+    finally:
+        idx.close()
+
+
+def test_zero_padded_and_unicode_digit_doc_ids_preserve_exact_id(tmp_path: Path):
+    idx = InMemoryInvertedIndex()
+    try:
+        idx.add_document(_make_doc("01", "ha noi"))
+        idx.add_document(_make_doc("²", "sai gon"))
+        idx.save_to_disk(str(tmp_path))
+
+        reloaded = InMemoryInvertedIndex()
+        try:
+            reloaded.load_from_disk(str(tmp_path))
+            ha = reloaded.get_postings("ha")
+            assert ha is not None
+            assert [p.doc_id for p in ha.postings] == ["01"]
+
+            sai = reloaded.get_postings("sai")
+            assert sai is not None
+            assert [p.doc_id for p in sai.postings] == ["²"]
+        finally:
+            reloaded.close()
+    finally:
+        idx.close()
+
+
+def test_duplicate_upsert_cleans_in_memory_trigram_index():
+    idx = InMemoryInvertedIndex()
+    idx.add_document(_make_doc("1", "abcdef"))
+    assert "abc" in idx.trigram_index
+    assert "abcdef" in idx.trigram_index["abc"]
+
+    idx.add_document(_make_doc("1", "xyzuvw"))
+    assert "abc" not in idx.trigram_index
+    assert all("abcdef" not in bucket for bucket in idx.trigram_index.values())
+    assert "xyz" in idx.trigram_index
+    assert "xyzuvw" in idx.trigram_index["xyz"]
+
+
+def test_load_from_disk_resets_state_when_index_pkl_missing(tmp_path: Path):
+    idx = InMemoryInvertedIndex()
+    try:
+        idx.add_document(_make_doc("1", "ha noi"))
+        assert idx.get_total_documents() == 1
+        assert idx.get_postings("ha") is not None
+
+        empty_dir = tmp_path / "empty_collection"
+        empty_dir.mkdir()
+        idx.load_from_disk(str(empty_dir))
+
+        assert idx.get_total_documents() == 0
+        assert idx.documents == {}
+        assert idx.index == {}
+        assert idx.dictionary == {}
+        assert idx.trigram_index == {}
+        assert idx.get_postings("ha") is None
+        assert idx.version == 2
+    finally:
+        idx.close()
+
+
+def test_save_to_disk_rlock_closed_handle_guard_and_tmp_cleanup(tmp_path: Path, monkeypatch):
+    idx = InMemoryInvertedIndex()
+    try:
+        # Lock must be reentrant so save_to_disk/add_document can safely call get_postings under lock
+        with idx.postings_lock:
+            acquired = idx.postings_lock.acquire(blocking=False)
+            assert acquired, "postings_lock must be a reentrant lock (RLock)"
+            idx.postings_lock.release()
+
+        idx.add_document(_make_doc("1", "pho ha noi"))
+        idx.save_to_disk(str(tmp_path))
+
+        # Guard against silent data loss if dictionary is non-empty while postings_file is closed
+        idx.close()
+        idx.add_document(_make_doc("2", "bun bo"))
+        with pytest.raises(RuntimeError):
+            idx.save_to_disk(str(tmp_path))
+
+        # Reopen cleanly and verify temp files are cleaned up on write failure
+        idx.load_from_disk(str(tmp_path))
+        idx.add_document(_make_doc("2", "bun bo"))
+
+        def fail_dump(*args, **kwargs):
+            raise OSError("simulated disk failure")
+
+        monkeypatch.setattr(pickle, "dump", fail_dump)
+        with pytest.raises(OSError):
+            idx.save_to_disk(str(tmp_path))
+
+        assert not (tmp_path / "postings.bin.tmp").exists()
+        assert not (tmp_path / "index.pkl.tmp").exists()
     finally:
         idx.close()
