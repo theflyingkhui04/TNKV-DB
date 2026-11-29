@@ -106,12 +106,14 @@ class CollectionInfoResponse(BaseModel):
     name: str
     description: str
     status: str
-    default_ranker: str
-    language: str
+    is_seed: bool = False
+    default_ranker: str = "tfidf"
+    language: str = "vi"
     total_documents: int
     total_terms: int
-    avg_document_length: float
-    index_size_bytes: int
+    avg_document_length: float = 0.0
+    index_size_bytes: int = 0
+    max_documents: Optional[int] = None
     last_updated: Optional[str] = None
     created_at: str
 
@@ -183,6 +185,7 @@ class SearchRequest(BaseModel):
 
 class SmartSearchRequest(SearchRequest):
     """Schema cho request tìm kiếm nâng cao (kế thừa SearchRequest)."""
+    collection_name: str = Field("vietnam_tourism", description="Tên collection hoặc mã workspace")
     use_spell_check: bool = Field(False, description="Bật tính năng sửa lỗi chính tả truy vấn")
     use_rocchio: bool = Field(False, description="Bật tính năng mở rộng truy vấn (Rocchio)")
     positive_feedback_ids: List[str] = Field(default_factory=list, description="Danh sách ID tài liệu phản hồi tích cực")

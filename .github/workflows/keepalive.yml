@@ -1,0 +1,24 @@
+name: Keep-alive HF Spaces & Supabase
+
+on:
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+jobs:
+  ping-and-cleanup:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Gọi GET /health để giữ sống HF Spaces và Supabase
+        run: |
+          curl --fail --show-error --silent \
+            --retry 3 --retry-delay 15 --max-time 60 \
+            "${{ secrets.HF_SPACE_URL }}/health"
+
+      - name: Dọn các workspace không hoạt động quá 14 ngày
+        run: |
+          curl --fail --show-error --silent \
+            --max-time 60 \
+            -X POST \
+            -H "X-Maintenance-Token: ${{ secrets.MAINTENANCE_TOKEN }}" \
+            "${{ secrets.HF_SPACE_URL }}/maintenance/cleanup"
