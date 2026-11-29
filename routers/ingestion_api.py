@@ -3,6 +3,7 @@ import time
 from typing import List
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, TypeAdapter, ValidationError
+from starlette.concurrency import run_in_threadpool
 
 from core.contracts import UpsertRequest
 from core.runtime import get_runtime
@@ -40,6 +41,27 @@ def _raise_http_for_storage_error(exc: Exception) -> None:
     raise exc
 
 
+def _parse_and_ingest(name: str, raw_body: bytes) -> int:
+    """Giải mã UTF-8, xác thực JSON/schema và nạp dữ liệu đồng bộ ngoài event loop."""
+    try:
+        parsed_json = json.loads(raw_body.decode("utf-8"))
+        documents = _UPSERT_LIST_ADAPTER.validate_python(parsed_json)
+    except (UnicodeDecodeError, json.JSONDecodeError, ValidationError) as exc:
+        raise HTTPException(status_code=422, detail=f"Dữ liệu JSON không hợp lệ: {exc}") from exc
+
+    runtime = get_runtime()
+    try:
+        return runtime.collection_manager.ingest_documents(name, documents)
+    except (
+        InvalidCollectionNameError,
+        DocumentLimitExceededError,
+        ReadOnlyCollectionError,
+        CollectionNotFoundError,
+        StorageUnavailableError,
+    ) as exc:
+        _raise_http_for_storage_error(exc)
+
+
 @router.post("/collections/{name}/bulk", response_model=IngestionResponse)
 async def bulk_ingest_collection(name: str, request: Request):
     start_time = time.time()
@@ -56,23 +78,7 @@ async def bulk_ingest_collection(name: str, request: Request):
     if len(raw_body) > MAX_UPLOAD_BYTES:
         raise HTTPException(status_code=413, detail="Dung lượng nạp vượt giới hạn 5 MB mỗi lần.")
 
-    try:
-        parsed_json = json.loads(raw_body)
-        documents = _UPSERT_LIST_ADAPTER.validate_python(parsed_json)
-    except (json.JSONDecodeError, ValidationError) as exc:
-        raise HTTPException(status_code=422, detail=f"Dữ liệu JSON không hợp lệ: {exc}") from exc
-
-    runtime = get_runtime()
-    try:
-        success_count = runtime.collection_manager.ingest_documents(name, documents)
-    except (
-        InvalidCollectionNameError,
-        DocumentLimitExceededError,
-        ReadOnlyCollectionError,
-        CollectionNotFoundError,
-        StorageUnavailableError,
-    ) as exc:
-        _raise_http_for_storage_error(exc)
+    success_count = await run_in_threadpool(_parse_and_ingest, name, raw_body)
 
     elapsed = (time.time() - start_time) * 1000
     return IngestionResponse(
