@@ -41,10 +41,15 @@ def _switch_collection(name: str, is_readonly: bool) -> None:
 
 with st.sidebar:
     st.header("Không gian dữ liệu")
+    if "data_source_mode" not in st.session_state:
+        st.session_state.data_source_mode = "vietnam_tourism"
+    if "_pending_mode" in st.session_state:
+        st.session_state.data_source_mode = st.session_state.pop("_pending_mode")
     mode = st.radio(
         "Chọn nguồn dữ liệu:",
         options=["vietnam_tourism", "shopee_reviews", "workspace"],
         format_func=lambda k: SEED_LABELS.get(k, "Workspace riêng của bạn"),
+        key="data_source_mode",
     )
 
     if mode in SEED_LABELS:
@@ -152,6 +157,7 @@ with tab_ingest:
                 created = client.create_workspace()
                 st.session_state.workspace_code = created["name"]
                 _switch_collection(created["name"], is_readonly=False)
+                st.session_state._pending_mode = "workspace"
                 st.rerun()
             except TNKVClientError as exc:
                 st.error(str(exc))
