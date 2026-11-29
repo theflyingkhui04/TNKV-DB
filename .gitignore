@@ -30,7 +30,9 @@ MANIFEST
 *.pkl
 *.json
 data/
-storage/
+/storage/
+seed_storage/
+!seed_data/*.gz
 
 # Environment
 .env
