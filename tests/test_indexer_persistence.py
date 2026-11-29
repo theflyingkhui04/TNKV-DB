@@ -233,3 +233,52 @@ def test_save_to_disk_rolls_back_postings_and_reopens_handle_on_second_replace_f
             reloaded.close()
     finally:
         idx.close()
+
+
+def test_save_to_disk_ignores_postings_bak_unlink_failure_after_commit(
+    tmp_path: Path, monkeypatch
+):
+    idx = InMemoryInvertedIndex()
+    try:
+        idx.add_document(_make_doc("1", "pho ha noi"))
+        idx.save_to_disk(str(tmp_path))
+
+        idx.add_document(_make_doc("2", "bun bo hue"))
+
+        real_unlink = os.unlink
+
+        def fail_bak_unlink(path, *args, **kwargs):
+            if str(path).endswith("postings.bin.bak"):
+                raise PermissionError("simulated transient lock on postings.bin.bak")
+            return real_unlink(path, *args, **kwargs)
+
+        monkeypatch.setattr(os, "unlink", fail_bak_unlink)
+
+        # Must succeed cleanly without rolling back postings.bin or raising
+        idx.save_to_disk(str(tmp_path))
+
+        monkeypatch.undo()
+
+        # In-memory state is updated and newly saved terms are readable from disk
+        assert idx.index == {}
+        assert idx.get_total_documents() == 2
+        bun = idx.get_postings("bun")
+        assert bun is not None
+        assert [p.doc_id for p in bun.postings] == ["2"]
+
+        pho = idx.get_postings("pho")
+        assert pho is not None
+        assert [p.doc_id for p in pho.postings] == ["1"]
+
+        # Reloading from disk confirms postings.bin and index.pkl are both the new committed versions
+        reloaded = InMemoryInvertedIndex()
+        try:
+            reloaded.load_from_disk(str(tmp_path))
+            assert reloaded.get_total_documents() == 2
+            reloaded_bun = reloaded.get_postings("bun")
+            assert reloaded_bun is not None
+            assert [p.doc_id for p in reloaded_bun.postings] == ["2"]
+        finally:
+            reloaded.close()
+    finally:
+        idx.close()

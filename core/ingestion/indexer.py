@@ -258,6 +258,7 @@ class InMemoryInvertedIndex(BaseInvertedIndex):
             new_dictionary: Dict[str, DictionaryEntry] = {}
             offset = 0
             postings_replaced = False
+            index_replaced = False
             try:
                 with open(postings_tmp, "wb") as pf:
                     for term, payload in compressed_index.items():
@@ -292,14 +293,13 @@ class InMemoryInvertedIndex(BaseInvertedIndex):
                 os.replace(postings_tmp, postings_path)
                 postings_replaced = True
                 os.replace(index_tmp, index_path)
-                if os.path.exists(postings_bak):
-                    os.unlink(postings_bak)
+                index_replaced = True
                 self.dictionary = new_dictionary
                 self.trigram_index = new_trigram_index
                 self.index.clear()
                 self.postings_file = open(postings_path, "rb")
             except Exception:
-                if postings_replaced and os.path.exists(postings_bak):
+                if postings_replaced and not index_replaced and os.path.exists(postings_bak):
                     try:
                         os.replace(postings_bak, postings_path)
                     except OSError:
@@ -313,6 +313,12 @@ class InMemoryInvertedIndex(BaseInvertedIndex):
                 if self.postings_file is None and self.dictionary and os.path.exists(postings_path):
                     self.postings_file = open(postings_path, "rb")
                 raise
+
+            if os.path.exists(postings_bak):
+                try:
+                    os.unlink(postings_bak)
+                except OSError:
+                    pass
 
     def load_from_disk(self, directory_path: str) -> None:
         with self.postings_lock:
