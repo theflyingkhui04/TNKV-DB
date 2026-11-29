@@ -1,38 +1,46 @@
-from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager
-from routers import ingestion_api, search_api, smart_api
-from core.ingestion.indexer import global_index
+import hmac
+import os
+from typing import Optional
+
+from fastapi import FastAPI, Header, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+
+from core.runtime import get_runtime, init_runtime, reset_runtime
+from core.storage.errors import StorageUnavailableError
+from routers import collection_api, ingestion_api, search_api, smart_api
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    print("Đang khởi động TNKV DB...")
-    print("Đang nạp dữ liệu Inverted Index từ ổ cứng lên RAM...")
-    global_index.load_from_disk("storage")
-    print(f"Đã tải thành công {global_index.total_documents} tài liệu vào bộ nhớ.")
-    
+    init_runtime()
     yield
-    
-    print("Đang tắt TNKV DB. Đang lưu trạng thái cuối cùng xuống đĩa...")
-    global_index.save_to_disk("storage")
-    print("Đã lưu thành công.")
+    reset_runtime()
+
+
+def _parse_allowed_origins() -> list[str]:
+    raw = os.getenv("ALLOWED_ORIGINS", "*").strip()
+    if not raw or raw == "*":
+        return ["*"]
+    return [origin.strip() for origin in raw.split(",") if origin.strip()]
+
 
 app = FastAPI(
-    title="TNKV DB", 
-    description="Vector Database thưa do nhóm của Khôi, Nhật, Tùng làm trong môn IR",
-    version="1.0.0",
-    lifespan=lifespan
+    title="TNKV DB",
+    description="Cơ sở dữ liệu Vector thưa đa collection với Disk-based Inverted Index, VByte, BM25 và Rocchio",
+    version="2.0.0",
+    lifespan=lifespan,
 )
 
-# Cấu hình CORS Middleware
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
+    allow_origins=_parse_allowed_origins(),
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
+app.include_router(collection_api.router)
 app.include_router(ingestion_api.router)
 app.include_router(search_api.router)
 app.include_router(smart_api.router)
@@ -40,4 +48,22 @@ app.include_router(smart_api.router)
 
 @app.get("/")
 def read_root():
-    return {"message": "Xin chào!"}
+    return {"message": "TNKV-DB API v2 đang hoạt động.", "docs": "/docs"}
+
+
+@app.get("/health")
+def health_check():
+    return get_runtime().collection_manager.health_status()
+
+
+@app.post("/maintenance/cleanup")
+def cleanup_expired(x_maintenance_token: Optional[str] = Header(default=None)):
+    expected = os.getenv("MAINTENANCE_TOKEN", "")
+    if not expected or not x_maintenance_token or not hmac.compare_digest(x_maintenance_token, expected):
+        raise HTTPException(status_code=403, detail="Token bảo trì không hợp lệ.")
+
+    try:
+        deleted = get_runtime().collection_manager.cleanup_expired_workspaces(ttl_days=14)
+        return {"deleted_count": len(deleted), "deleted_workspaces": deleted}
+    except StorageUnavailableError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
