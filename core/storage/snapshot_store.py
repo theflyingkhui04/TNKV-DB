@@ -8,7 +8,7 @@ from typing import Any, Dict, List, Optional
 
 from core.storage.errors import StorageUnavailableError
 
-SNAPSHOT_FILES = ("index.pkl", "postings.bin")
+SNAPSHOT_FILES = ("postings.bin", "index.pkl")
 
 
 def _copy_file_atomic(src: str, dst: str) -> None:
@@ -16,6 +16,14 @@ def _copy_file_atomic(src: str, dst: str) -> None:
     tmp_dst = dst + ".tmp"
     shutil.copy2(src, tmp_dst)
     os.replace(tmp_dst, dst)
+
+
+def _is_not_found_error(exc: Exception) -> bool:
+    """Kiểm tra lỗi tải từ Supabase Storage có phải lỗi không tìm thấy (404) hay không."""
+    if getattr(exc, "status_code", None) == 404:
+        return True
+    msg = str(exc).lower()
+    return "404" in msg or "not found" in msg
 
 
 class BaseSnapshotStore(ABC):
@@ -131,6 +139,8 @@ class LocalSnapshotStore(BaseSnapshotStore):
         return sorted(expired)
 
     def upload_snapshot(self, name: str, local_dir: str) -> int:
+        if not os.path.exists(os.path.join(local_dir, "index.pkl")):
+            raise FileNotFoundError(f"Missing index.pkl in {local_dir}")
         with self._lock:
             target_dir = os.path.join(self.snapshots_dir, name)
             os.makedirs(target_dir, exist_ok=True)
@@ -236,6 +246,8 @@ class SupabaseSnapshotStore(BaseSnapshotStore):
             raise StorageUnavailableError(f"Lỗi truy vấn workspace quá hạn: {exc}") from exc
 
     def upload_snapshot(self, name: str, local_dir: str) -> int:
+        if not os.path.exists(os.path.join(local_dir, "index.pkl")):
+            raise FileNotFoundError(f"Missing index.pkl in {local_dir}")
         bucket_api = self._client.storage.from_(self.bucket)
         total_bytes = 0
         try:
@@ -258,27 +270,46 @@ class SupabaseSnapshotStore(BaseSnapshotStore):
 
     def download_snapshot(self, name: str, local_dir: str) -> bool:
         bucket_api = self._client.storage.from_(self.bucket)
+
+        try:
+            index_payload = bucket_api.download(f"{name}/index.pkl")
+        except Exception as exc:
+            if _is_not_found_error(exc):
+                return False
+            raise StorageUnavailableError(f"Lỗi tải index.pkl từ Supabase Storage: {exc}") from exc
+
+        if index_payload is None or len(index_payload) == 0:
+            return False
+
+        try:
+            postings_payload = bucket_api.download(f"{name}/postings.bin")
+        except Exception as exc:
+            raise StorageUnavailableError(f"Lỗi tải postings.bin từ Supabase Storage: {exc}") from exc
+
+        if postings_payload is None:
+            raise StorageUnavailableError("Thiếu dữ liệu postings.bin từ Supabase Storage.")
+
         os.makedirs(local_dir, exist_ok=True)
-        downloaded_any = False
-        for filename in SNAPSHOT_FILES:
-            remote_path = f"{name}/{filename}"
-            try:
-                payload = bucket_api.download(remote_path)
-            except Exception:
-                if filename == "index.pkl":
-                    return False
-                continue
-            if not payload:
-                if filename == "index.pkl":
-                    return False
-                continue
-            tmp_path = os.path.join(local_dir, filename + ".tmp")
-            final_path = os.path.join(local_dir, filename)
-            with open(tmp_path, "wb") as f:
-                f.write(payload)
-            os.replace(tmp_path, final_path)
-            downloaded_any = True
-        return downloaded_any
+        postings_path = os.path.join(local_dir, "postings.bin")
+        index_path = os.path.join(local_dir, "index.pkl")
+        postings_tmp = postings_path + ".tmp"
+        index_tmp = index_path + ".tmp"
+        try:
+            with open(postings_tmp, "wb") as f:
+                f.write(postings_payload)
+            with open(index_tmp, "wb") as f:
+                f.write(index_payload)
+            os.replace(postings_tmp, postings_path)
+            os.replace(index_tmp, index_path)
+        except Exception:
+            for tmp_file in (postings_tmp, index_tmp):
+                if os.path.exists(tmp_file):
+                    try:
+                        os.unlink(tmp_file)
+                    except OSError:
+                        pass
+            raise
+        return True
 
     def delete_snapshot(self, name: str) -> None:
         bucket_api = self._client.storage.from_(self.bucket)
