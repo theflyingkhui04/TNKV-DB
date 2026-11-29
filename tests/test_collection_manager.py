@@ -12,6 +12,7 @@ from core.storage.errors import (
     DocumentLimitExceededError,
     InvalidCollectionNameError,
     ReadOnlyCollectionError,
+    StorageUnavailableError,
 )
 from core.storage.snapshot_store import LocalSnapshotStore
 
@@ -123,5 +124,51 @@ def test_document_limit_name_validation_and_ttl_cleanup(tmp_path: Path):
         deleted = mgr.cleanup_expired_workspaces(ttl_days=14)
         assert deleted == [ws.name]
         assert mgr.collection_exists(ws.name) is False
+    finally:
+        mgr.close_all()
+
+
+def test_empty_ingest_batch_is_noop_and_validates_workspace(tmp_path: Path):
+    mgr = _make_manager(tmp_path)
+    try:
+        ws = mgr.create_workspace()
+        assert mgr.ingest_documents(ws.name, []) == 0
+        assert mgr.get_index(ws.name).get_total_documents() == 0
+
+        with pytest.raises(CollectionNotFoundError):
+            mgr.ingest_documents("ws-deadbeef", [])
+    finally:
+        mgr.close_all()
+
+
+def test_ingest_failure_evicts_uncommitted_index_and_invalidates_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    mgr = _make_manager(tmp_path)
+    try:
+        ws = mgr.create_workspace()
+        assert mgr.ingest_documents(ws.name, [UpsertRequest(doc_id="1", content="du lieu dot mot")]) == 1
+
+        idx = mgr.get_index(ws.name)
+        mgr.vectorizer_cache.get_or_build(ws.name, "manual", idx)
+        assert (ws.name, "manual") in mgr.vectorizer_cache._entries
+
+        def _failing_upload(name: str, local_dir: str) -> int:
+            raise StorageUnavailableError("simulated upload failure")
+
+        monkeypatch.setattr(mgr.snapshot_store, "upload_snapshot", _failing_upload)
+
+        with pytest.raises(StorageUnavailableError):
+            mgr.ingest_documents(ws.name, [UpsertRequest(doc_id="2", content="du lieu dot hai")])
+
+        assert ws.name not in mgr._user_indices
+        assert (ws.name, "manual") not in mgr.vectorizer_cache._entries
+
+        monkeypatch.undo()
+        reloaded = mgr.get_index(ws.name)
+        assert reloaded.get_total_documents() == 1
+        assert "1" in reloaded.documents
+        assert "2" not in reloaded.documents
+        assert reloaded.get_postings("hai") is None
     finally:
         mgr.close_all()

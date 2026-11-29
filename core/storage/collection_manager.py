@@ -265,6 +265,9 @@ class CollectionManager(BaseCollectionManager):
 
         with self._lock:
             idx = self.get_index(name)
+            if not requests:
+                return 0
+
             existing_ids = set(idx.documents.keys())
             incoming_ids = {r.doc_id for r in requests}
             projected_total = len(existing_ids | incoming_ids)
@@ -275,17 +278,24 @@ class CollectionManager(BaseCollectionManager):
                 )
 
             local_dir = self._workspace_dir(name)
-            count = process_and_ingest(requests, index=idx, storage_dir=local_dir)
-            storage_bytes = self.snapshot_store.upload_snapshot(name, local_dir)
-            self.update_stats(
-                name,
-                CollectionStats(
-                    total_documents=idx.get_total_documents(),
-                    total_terms=len(idx.get_vocabulary()),
-                    index_size_bytes=storage_bytes,
-                ),
-            )
-            return count
+            try:
+                count = process_and_ingest(requests, index=idx, storage_dir=local_dir)
+                storage_bytes = self.snapshot_store.upload_snapshot(name, local_dir)
+                self.update_stats(
+                    name,
+                    CollectionStats(
+                        total_documents=idx.get_total_documents(),
+                        total_terms=len(idx.get_vocabulary()),
+                        index_size_bytes=storage_bytes,
+                    ),
+                )
+                return count
+            except Exception:
+                evicted = self._user_indices.pop(name, None)
+                if evicted is not None:
+                    evicted.close()
+                self.vectorizer_cache.invalidate_collection(name)
+                raise
 
     def clear_collection(self, name: str) -> None:
         self.validate_name(name)
